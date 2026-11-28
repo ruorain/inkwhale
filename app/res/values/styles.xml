@@ -21,4 +21,21 @@
         <item name="android:windowAnimationStyle">@null</item>
     </style>
 
+    <!--
+        详情页（编辑器 / 预览）专用：窗口背景透明。
+        「从列表那一行纵向弹开」和「收回那一行」的时候，底下的列表能透出来，
+        看起来才真的是那一行被撑开，而不是整屏变色再弹出一张卡片。
+    -->
+    <style name="AppTheme.Card.Light" parent="@style/AppTheme.Light">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+    </style>
+
+    <style name="AppTheme.Card.Dark" parent="@style/AppTheme.Dark">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+    </style>
+
 </resources>

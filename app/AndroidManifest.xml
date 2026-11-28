@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.ruorain.ideas"
-    android:versionCode="45"
-    android:versionName="3.14.1">
+    android:versionCode="46"
+    android:versionName="3.14.2">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="32" />
 
@@ -34,7 +34,10 @@
 
         <activity
             android:name=".WebViewActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:theme="@style/AppTheme.Card.Light"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".MainActivity"
@@ -50,28 +53,34 @@
         <activity
             android:name=".EditorActivity"
             android:exported="false"
+            android:theme="@style/AppTheme.Card.Light"
             android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".DigestActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:theme="@style/AppTheme.Card.Light" />
 
         <activity
             android:name=".ChatActivity"
             android:exported="false"
+            android:theme="@style/AppTheme.Card.Light"
             android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".PreviewActivity"
             android:exported="false"
+            android:theme="@style/AppTheme.Card.Light"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
         <activity
             android:name=".SettingsActivity"
             android:exported="false"
+            android:theme="@style/AppTheme.Card.Light"
             android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>
+
 
 
 

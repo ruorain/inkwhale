@@ -21,16 +21,28 @@ import android.widget.TextView;
 public abstract class BaseActivity extends Activity {
 
     protected boolean dark;
+    /** 进页面时用的强调色；设置里改过之后回到任何页面都会重建，不用重启 App */
+    protected int accentColor;
+    /** onResume 里已经触发 recreate 了，子类别再拿旧视图干活 */
+    protected boolean recreating;
 
     private ConnectivityManager.NetworkCallback netCallback;
     private View offlineBar;
     protected boolean offline;
 
+    /** 本页面用哪个主题；编辑器要半透明窗口，会覆盖它 */
+    protected int themeRes() {
+        return dark ? R.style.AppTheme_Dark : R.style.AppTheme_Light;
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         CrashLog.install(this);
+        // 平台开关先初始化：之后所有网络调用都按它分发到 GitHub / Gitee
+        Repo.init(this);
         dark = Store.isDark(this);
-        setTheme(dark ? R.style.AppTheme_Dark : R.style.AppTheme_Light);
+        accentColor = Colors.accent(this);
+        setTheme(themeRes());
         Theme.applySystemBars(this, dark);
         super.onCreate(savedInstanceState);
     }
@@ -43,7 +55,9 @@ public abstract class BaseActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (Store.isDark(this) != dark) {
+        // 主题或强调色在设置里改过：回到本页就地重建，立刻生效
+        if (Store.isDark(this) != dark || Colors.accent(this) != accentColor) {
+            recreating = true;
             recreate();
             return;
         }

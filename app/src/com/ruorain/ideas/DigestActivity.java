@@ -16,18 +16,22 @@ import java.util.Collections;
 import java.util.List;
 
 /** 周报列表：Deepseek/回顾/ 下的所有 md */
-public class DigestActivity extends BaseActivity {
+public class DigestActivity extends CardActivity {
 
     private static final int MATCH = LinearLayout.LayoutParams.MATCH_PARENT;
     private static final int WRAP = LinearLayout.LayoutParams.WRAP_CONTENT;
 
     private LinearLayout body;
+    private TextView titleView;
     private boolean loading;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(build());
+        LinearLayout root = (LinearLayout) build();
+        setContentView(root);
+        attachCardAnimation(root, titleView);
+        startCardAnimation();
         load();
     }
 
@@ -41,13 +45,13 @@ public class DigestActivity extends BaseActivity {
         bar.addView(iconButton(R.drawable.ic_arrow_left, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                finish();
-                overridePendingTransition(R.anim.back_in, R.anim.back_out);
+                closeCard();
             }
         }));
 
         LinearLayout titles = UI.row(this, false);
-        titles.addView(UI.text(this, "周报", 22f, Colors.text(dark), Typeface.BOLD));
+        titleView = UI.text(this, "周报", 22f, Colors.text(dark), Typeface.BOLD);
+        titles.addView(titleView);
         TextView sub = UI.text(this, "DeepSeek 定期汇总", 12f, Colors.text3(dark));
         LinearLayout.LayoutParams slp = UI.lp(WRAP, WRAP);
         slp.topMargin = UI.dp(this, 3);
@@ -78,21 +82,31 @@ public class DigestActivity extends BaseActivity {
             showMessage("先去设置里填令牌", null, null);
             return;
         }
-        loading = true;
-        body.removeAllViews();
-        showMessage("正在读取…", null, null);
 
+        // 本地优先：上次读到的列表先上屏，网络回来再静默替换
+        final boolean hadCache = renderCached();
+        if (!hadCache) {
+            body.removeAllViews();
+            showMessage("正在读取…", null, null);
+        }
+
+        loading = true;
         GitHubApi.listMarkdown(Store.repo(this), Store.branch(this), token,
                 new GitHubApi.Cb<List<GitHubApi.Entry>>() {
                     @Override
                     public void ok(List<GitHubApi.Entry> files) {
                         loading = false;
+                        RepoCache.saveList(DigestActivity.this, files);
                         render(files);
                     }
 
                     @Override
                     public void err(String message) {
                         loading = false;
+                        if (hadCache) {
+                            Banner.show(DigestActivity.this, dark, "刷新失败，正在显示本地缓存", false);
+                            return;
+                        }
                         body.removeAllViews();
                         showMessage(message, "重试", new View.OnClickListener() {
                             @Override
@@ -102,6 +116,13 @@ public class DigestActivity extends BaseActivity {
                         });
                     }
                 });
+    }
+
+    private boolean renderCached() {
+        List<GitHubApi.Entry> files = RepoCache.cachedList(this);
+        if (files == null || files.isEmpty()) return false;
+        render(files);
+        return true;
     }
 
     private void render(List<GitHubApi.Entry> files) {
@@ -153,7 +174,8 @@ public class DigestActivity extends BaseActivity {
         if (name.toLowerCase().endsWith(".md")) name = name.substring(0, name.length() - 3);
 
         LinearLayout mid = UI.row(this, false);
-        mid.addView(UI.text(this, name, 15f, Colors.text(dark)));
+        final TextView titleTv = UI.text(this, name, 15f, Colors.text(dark));
+        mid.addView(titleTv);
         TextView meta = UI.text(this, sizeLabel(e.size), 12f, Colors.text3(dark));
         meta.setPadding(0, UI.dp(this, 3), 0, 0);
         mid.addView(meta);
@@ -163,14 +185,21 @@ public class DigestActivity extends BaseActivity {
         row.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                open(e.path);
+                open(e.path, row, titleTv);
             }
         });
         UI.press(row);
         return row;
     }
 
-    private void open(final String path) {
+    private void open(final String path, final View from, final TextView titleView) {
+        // 本地优先：缓存里有正文就直接预览，网络只负责更新缓存
+        String cached = RepoCache.cachedBody(this, path);
+        if (!cached.isEmpty()) {
+            RepoCache.warmBody(this, path);
+            launchPreview(cached, path, from, titleView);
+            return;
+        }
         String token = Store.token(this);
         Banner.show(this, dark, "正在读取周报…", true);
         GitHubApi.readFile(Store.repo(this), Store.branch(this), path, token,
@@ -178,11 +207,8 @@ public class DigestActivity extends BaseActivity {
                     @Override
                     public void ok(GitHubApi.Doc doc) {
                         Banner.hide(DigestActivity.this);
-                        Intent i = new Intent(DigestActivity.this, PreviewActivity.class);
-                        i.putExtra("content", doc.text);
-                        i.putExtra("title", path.substring(path.lastIndexOf('/') + 1));
-                        startActivity(i);
-                        overridePendingTransition(R.anim.enter, R.anim.exit);
+                        Store.cacheFile(DigestActivity.this, path, doc.text);
+                        launchPreview(doc.text, path, from, titleView);
                     }
 
                     @Override
@@ -191,6 +217,36 @@ public class DigestActivity extends BaseActivity {
                         Banner.show(DigestActivity.this, dark, message, false);
                     }
                 });
+    }
+
+    private void launchPreview(String content, String path, View from, TextView titleView) {
+        Intent i = new Intent(DigestActivity.this, PreviewActivity.class);
+        i.putExtra("content", content);
+        i.putExtra("title", path.substring(path.lastIndexOf('/') + 1));
+        if (from != null && titleView != null && from.getWidth() > 0) {
+            i.putExtra("animRect", rectInWindow(from));
+            i.putExtra("titleRect", rectInWindow(titleView));
+            i.putExtra("titleText", titleView.getText().toString());
+        }
+        startActivity(i);
+        overridePendingTransition(0, 0);
+    }
+
+    /** 视图相对窗口的矩形（用布局坐标累加，不受按压缩放影响） */
+    private int[] rectInWindow(View v) {
+        int x = 0;
+        int y = 0;
+        View cur = v;
+        while (true) {
+            x += cur.getLeft();
+            y += cur.getTop();
+            android.view.ViewParent p = cur.getParent();
+            if (!(p instanceof View)) break;
+            cur = (View) p;
+        }
+        int[] rootLoc = new int[2];
+        cur.getLocationInWindow(rootLoc);
+        return new int[]{x + rootLoc[0], y + rootLoc[1], v.getWidth(), v.getHeight()};
     }
 
     private String sizeLabel(long size) {

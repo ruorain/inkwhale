@@ -30,16 +30,51 @@ public final class Store {
         return night == Configuration.UI_MODE_NIGHT_YES;
     }
 
+    // ── 仓库平台（GitHub / Gitee）──────────────────────────
+    private static final String K_PLATFORM = "platform";
+
+    public static boolean isGitee(Context c) {
+        return prefs(c).getInt(K_PLATFORM, 0) == 1;
+    }
+
+    public static void setGitee(Context c, boolean g) {
+        prefs(c).edit().putInt(K_PLATFORM, g ? 1 : 0).apply();
+    }
+
+    public static String platformLabel(Context c) {
+        return isGitee(c) ? "Gitee" : "GitHub";
+    }
+
+    // ── 仓库配置：两个平台各存一份，切来切去不互相覆盖 ─────
+    // GitHub 继续用老 key，老用户升级后配置不丢；Gitee 用 gitee 前缀的独立 key。
+
     public static String repo(Context c) {
-        return prefs(c).getString("repo", "ruorain/ideas");
+        return isGitee(c) ? prefs(c).getString("giteeRepo", "")
+                : prefs(c).getString("repo", "ruorain/ideas");
+    }
+
+    public static void setRepo(Context c, String value) {
+        prefs(c).edit().putString(isGitee(c) ? "giteeRepo" : "repo", value).apply();
     }
 
     public static String branch(Context c) {
-        return prefs(c).getString("branch", "main");
+        // Gitee 的默认分支大多是 master，GitHub 是 main
+        return isGitee(c) ? prefs(c).getString("giteeBranch", "master")
+                : prefs(c).getString("branch", "main");
+    }
+
+    public static void setBranch(Context c, String value) {
+        prefs(c).edit().putString(isGitee(c) ? "giteeBranch" : "branch", value).apply();
     }
 
     public static String token(Context c) {
-        return prefs(c).getString("token", "");
+        return isGitee(c) ? prefs(c).getString("giteeToken", "")
+                : prefs(c).getString("token", "");
+    }
+
+    public static void setToken(Context c, String value) {
+        prefs(c).edit().putString(isGitee(c) ? "giteeToken" : "token",
+                value == null ? "" : value).apply();
     }
 
     public static String agentRoot(Context c) {
@@ -172,6 +207,20 @@ public final class Store {
     }
 
     public static void set(Context c, String key, String value) {
+        // 仓库相关的老代码还会按 GitHub 的 key 直接写（比如主界面的「自动改分支」），
+        // 这里统一转给按平台分 key 的 setter，免得 Gitee 下写串平台。
+        if ("repo".equals(key)) {
+            setRepo(c, value);
+            return;
+        }
+        if ("branch".equals(key)) {
+            setBranch(c, value);
+            return;
+        }
+        if ("token".equals(key)) {
+            setToken(c, value);
+            return;
+        }
         prefs(c).edit().putString(key, value).apply();
     }
 

@@ -21,6 +21,8 @@ import java.util.concurrent.Executors;
 /** GitHub Contents / Tree API 的最小实现，只用 framework + org.json。 */
 public final class GitHubApi {
 
+    // 平台是 Gitee 时，下面每个公开方法都把活转给 GiteeApi，调用点一行都不用改。
+
     private static final String API = "https://api.github.com";
     private static final ExecutorService POOL = Executors.newFixedThreadPool(3);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -70,6 +72,10 @@ public final class GitHubApi {
     /** 列出仓库里所有 markdown 文件（一次 tree 请求拿全） */
     public static void listMarkdown(final String repo, final String branch, final String token,
                                     final Cb<List<Entry>> cb) {
+        if (Repo.isGitee()) {
+            GiteeApi.listMarkdown(repo, branch, token, cb);
+            return;
+        }
         async(new Task<List<Entry>>() {
             public List<Entry> call() throws Exception {
                 String json = request("/repos/" + repo + "/git/trees/" + enc(branch) + "?recursive=1", "GET", token, null);
@@ -97,6 +103,10 @@ public final class GitHubApi {
     /** 读一个文件 */
     public static void readFile(final String repo, final String branch, final String path, final String token,
                                 final Cb<Doc> cb) {
+        if (Repo.isGitee()) {
+            GiteeApi.readFile(repo, branch, path, token, cb);
+            return;
+        }
         async(new Task<Doc>() {
             public Doc call() throws Exception {
                 String json = request("/repos/" + repo + "/contents/" + encPath(path) + "?ref=" + enc(branch),
@@ -118,6 +128,10 @@ public final class GitHubApi {
     public static void writeFile(final String repo, final String branch, final String path, final String text,
                                  final String sha, final String message, final String token,
                                  final Cb<PutResult> cb) {
+        if (Repo.isGitee()) {
+            GiteeApi.writeFile(repo, branch, path, text, sha, message, token, cb);
+            return;
+        }
         async(new Task<PutResult>() {
             public PutResult call() throws Exception {
                 JSONObject body = new JSONObject();
@@ -142,6 +156,10 @@ public final class GitHubApi {
     /** 列一个目录下的文件名；目录不存在返回空列表 */
     public static void listDir(final String repo, final String branch, final String dir, final String token,
                                final Cb<List<String>> cb) {
+        if (Repo.isGitee()) {
+            GiteeApi.listDir(repo, branch, dir, token, cb);
+            return;
+        }
         async(new Task<List<String>>() {
             public List<String> call() throws Exception {
                 String json = request("/repos/" + repo + "/contents/" + encPath(dir) + "?ref=" + enc(branch),
@@ -162,6 +180,10 @@ public final class GitHubApi {
     /** 删除一个文件（需要它的 sha） */
     public static void deleteFile(final String repo, final String branch, final String path, final String sha,
                                   final String message, final String token, final Cb<String> cb) {
+        if (Repo.isGitee()) {
+            GiteeApi.deleteFile(repo, branch, path, sha, message, token, cb);
+            return;
+        }
         async(new Task<String>() {
             public String call() throws Exception {
                 JSONObject body = new JSONObject();
@@ -184,6 +206,10 @@ public final class GitHubApi {
 
     /** 仓库元信息：用来判断「空仓库」还是「分支名配错了」 */
     public static void repoInfo(final String repo, final String token, final Cb<RepoInfo> cb) {
+        if (Repo.isGitee()) {
+            GiteeApi.repoInfo(repo, token, cb);
+            return;
+        }
         async(new Task<RepoInfo>() {
             public RepoInfo call() throws Exception {
                 String json = request("/repos/" + repo, "GET", token, null);
@@ -202,6 +228,10 @@ public final class GitHubApi {
     /** 往空仓库里塞一份初始说明，顺带把 ideas/ 目录建出来 */
     public static void initRepo(final String repo, final String branch, final String token,
                                 final Cb<String> cb) {
+        if (Repo.isGitee()) {
+            GiteeApi.initRepo(repo, branch, token, cb);
+            return;
+        }
         async(new Task<String>() {
             public String call() throws Exception {
                 String readme = "# 墨鲸\n\n"
@@ -254,6 +284,10 @@ public final class GitHubApi {
     /** 用钥匙给当前账号建一个仓库（需要 Administration 权限） */
     public static void createRepo(final String name, final boolean priv, final String token,
                                   final Cb<String> cb) {
+        if (Repo.isGitee()) {
+            GiteeApi.createRepo(name, priv, token, cb);
+            return;
+        }
         async(new Task<String>() {
             public String call() throws Exception {
                 JSONObject body = new JSONObject();
@@ -270,6 +304,10 @@ public final class GitHubApi {
 
     /** 用令牌查它是谁的 */
     public static void whoAmI(final String token, final Cb<String> cb) {
+        if (Repo.isGitee()) {
+            GiteeApi.whoAmI(token, cb);
+            return;
+        }
         async(new Task<String>() {
             public String call() throws Exception {
                 String json = request("/user", "GET", token, null);
@@ -279,9 +317,34 @@ public final class GitHubApi {
         }, cb);
     }
 
+    /** 列出令牌能访问的仓库（账号/仓库名），给「从我的仓库里选」用 */
+    public static void listRepos(final String token, final Cb<List<String>> cb) {
+        if (Repo.isGitee()) {
+            GiteeApi.listRepos(token, cb);
+            return;
+        }
+        async(new Task<List<String>>() {
+            public List<String> call() throws Exception {
+                String json = request("/user/repos?per_page=100&sort=updated", "GET", token, null);
+                if (json == null) throw new ApiError(401, "令牌无效");
+                List<String> out = new ArrayList<String>();
+                JSONArray arr = new JSONArray(json);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o != null) out.add(o.optString("full_name", ""));
+                }
+                return out;
+            }
+        }, cb);
+    }
+
     /** 检查 token 与仓库是否可用 */
     public static void checkConnection(final String repo, final String branch, final String token,
                                        final Cb<String> cb) {
+        if (Repo.isGitee()) {
+            GiteeApi.checkConnection(repo, branch, token, cb);
+            return;
+        }
         async(new Task<String>() {
             public String call() throws Exception {
                 String json = request("/repos/" + repo, "GET", token, null);

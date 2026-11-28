@@ -21,3 +21,6 @@ docs/_clean-*.md
 # 系统
 .DS_Store
 Thumbs.db
+
+# 源码快照目录
+inkwhale-source-*/

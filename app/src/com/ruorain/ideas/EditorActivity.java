@@ -2,15 +2,21 @@ package com.ruorain.ideas;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.animation.ArgbEvaluator;
+import android.animation.ValueAnimator;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -33,19 +39,49 @@ public class EditorActivity extends BaseActivity {
     private TextView status;
     private TextView docName;
     private TextView pathLabel;
+    private LinearLayout root;        // 整页根容器，展开/收起动画都作用在它上面
 
     private String path;      // null 表示新建
     private String sha;       // null 表示新建
-    private String original;
-    private boolean exitAfterSave;  // 打开时的原文，用于归档
+    private String original;  // 打开时的原文，用于归档和判断是否改过
+    private boolean exitAfterSave;  // 返回时保存成功后再收起，别停在页面上
     private boolean busy;
+    private boolean closing;
+
+    private int[] animRect;   // 从列表哪一行展开来的（窗口坐标 left, top, w, h）
+    private int[] titleRect;  // 那一行标题的位置
+    private String flyTitle;  // 飞进标题栏的标题文字
+    private String syncNote = "";   // 底部状态行里的同步提示
+    private boolean programmatic;   // 正在程序性 setText
+    private boolean userEdited;     // 用户自己改过正文
+    private TextView syncLabel;     // 底部右侧「本地草稿 / 已同步」
+
+    /** 编辑器用透明窗口主题，展开/收起时列表能透出来 */
+    @Override
+    protected int themeRes() {
+        return dark ? R.style.AppTheme_Card_Dark : R.style.AppTheme_Card_Light;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         path = getIntent().getStringExtra("path");
+        animRect = getIntent().getIntArrayExtra("animRect");
+        titleRect = getIntent().getIntArrayExtra("titleRect");
+        flyTitle = getIntent().getStringExtra("titleText");
+        // 旋转重建时不要重放展开动画：坐标已经失效了
+        if (savedInstanceState != null) animRect = null;
         setContentView(build());
+
+        // 第一帧先藏起来，等布局算完再从那一行撑开
+        if (animRect != null) {
+            OpenAnim.hideBeforeEnter(root);
+        } else {
+            // 没有起点（分享进来、AI 整理成一篇）：轻淡入，别硬切
+            root.setAlpha(0f);
+            root.animate().alpha(1f).setDuration(160).start();
+        }
 
         if (path != null) {
             loadFile();
@@ -54,11 +90,14 @@ public class EditorActivity extends BaseActivity {
             if (prefill != null && !prefill.isEmpty()) preparePrefill(prefill);
             else prepareNew();
         }
+
+        if (animRect != null) prepareEnterAnimation();
     }
 
     // ── 构建 ──────────────────────────────────────────────
     private View build() {
         LinearLayout col = UI.row(this, false);
+        root = col;
         col.setBackgroundColor(Colors.bg(dark));
 
         col.addView(buildBar());
@@ -76,8 +115,8 @@ public class EditorActivity extends BaseActivity {
         bar.addView(iconButton(R.drawable.ic_arrow_left, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                finish();
-                overridePendingTransition(R.anim.back_in, R.anim.back_out);
+                // 和系统返回键走同一条路：改过就自动存，再收起
+                onBackPressed();
             }
         }));
 
@@ -99,8 +138,7 @@ public class EditorActivity extends BaseActivity {
                 Intent i = new Intent(EditorActivity.this, PreviewActivity.class);
                 i.putExtra("content", editor.getText().toString());
                 i.putExtra("title", docName.getText().toString());
-                startActivity(i);
-                overridePendingTransition(R.anim.enter, R.anim.exit);
+                OpenAnim.launch(EditorActivity.this, i, v);
             }
         }));
         bar.addView(iconButton(R.drawable.ic_cloud_upload, new View.OnClickListener() {
@@ -141,6 +179,8 @@ public class EditorActivity extends BaseActivity {
 
             @Override
             public void afterTextChanged(Editable s) {
+                // 程序性写入（本地缓存、网络回包、AI 整理）不算用户改动
+                if (!programmatic) userEdited = true;
                 updateStatus();
             }
         });
@@ -159,9 +199,9 @@ public class EditorActivity extends BaseActivity {
         status.setTypeface(Typeface.MONOSPACE);
         bar.addView(status, UI.lp(MATCH, WRAP, 1f));
 
-        TextView right = UI.text(this, sha == null ? "本地草稿" : "已同步", 11.5f, Colors.text3(dark));
-        right.setTypeface(Typeface.MONOSPACE);
-        bar.addView(right);
+        syncLabel = UI.text(this, sha == null ? "本地草稿" : "已同步", 11.5f, Colors.text3(dark));
+        syncLabel.setTypeface(Typeface.MONOSPACE);
+        bar.addView(syncLabel);
         return bar;
     }
 
@@ -170,7 +210,22 @@ public class EditorActivity extends BaseActivity {
         String s = editor.getText().toString();
         int chars = s.length();
         int lines = s.split("\n", -1).length;
-        status.setText(chars + " 字 · " + lines + " 行");
+        status.setText(chars + " 字 · " + lines + " 行"
+                + (syncNote.isEmpty() ? "" : " · " + syncNote));
+    }
+
+    /** 程序性写正文：不动「用户改过」标记 */
+    private void setEditorText(String text) {
+        programmatic = true;
+        editor.setText(text);
+        programmatic = false;
+        editor.setSelection(0);
+        updateStatus();
+    }
+
+    private void setSyncNote(String note) {
+        syncNote = note == null ? "" : note;
+        updateStatus();
     }
 
     private View buildToolbar() {
@@ -271,9 +326,9 @@ public class EditorActivity extends BaseActivity {
             @Override
             public void ok(String out) {
                 Banner.hide(EditorActivity.this);
-                editor.setText(out);
-                editor.setSelection(0);
-                updateStatus();
+                setEditorText(out);
+                // AI 结果算作用户内容：别让还没回来的网络回包把它冲掉
+                userEdited = true;
                 Banner.show(EditorActivity.this, dark, "整理完成，记得保存", false);
             }
 
@@ -306,21 +361,53 @@ public class EditorActivity extends BaseActivity {
         editor.setSelection(Math.min(editor.getText().length(), start + snippet.length()));
     }
 
+    // ── 进场 / 退场（共用 OpenAnim：从列表那一行原地弹开 / 收回到那一行）──
+    private boolean expanding;
+
+    private void prepareEnterAnimation() {
+        expanding = true;
+        OpenAnim.enter(this, root, docName, animRect, titleRect, flyTitle, dark,
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        expanding = false;
+                    }
+                });
+    }
+
+    private void closeWithCollapse() {
+        if (closing) return;
+        closing = true;
+        if (expanding) {
+            // 还在展开就别收，直接关，免得两套动画打架
+            finish();
+            return;
+        }
+        OpenAnim.collapse(this, root, docName, animRect, dark, new Runnable() {
+            @Override
+            public void run() {
+                finish();
+            }
+        });
+    }
+
     // ── 加载 ──────────────────────────────────────────────
     private void prepareNew() {
         docName.setText("未命名想法.md");
         pathLabel.setText("新建 · ideas/");
+        programmatic = true;
         editor.setText("# \n\n> V0.1 · " + nowStamp() + " · raw\n\n");
+        programmatic = false;
         editor.setSelection(2);
+        userEdited = false;
         updateStatus();
     }
 
     private void preparePrefill(String text) {
         docName.setText("未命名想法.md");
         pathLabel.setText("新建 · ideas/");
-        editor.setText(text);
-        editor.setSelection(0);
-        updateStatus();
+        setEditorText(text);
+        userEdited = false;
     }
 
     private String nowStamp() {
@@ -353,35 +440,46 @@ public class EditorActivity extends BaseActivity {
         final String draft = Store.loadDraft(this, path);
         final boolean hasDraft = draft != null && !draft.isEmpty();
         final String fallback = hasDraft ? draft : cached;
+        final boolean hadLocal = fallback != null && !fallback.isEmpty();
 
-        // 先立刻显示本地内容，断网也能立刻打开
-        if (fallback != null && !fallback.isEmpty()) {
-            editor.setText(fallback);
-            editor.setSelection(0);
-            updateStatus();
+        // 本地有就先上屏：断网、弱网都能立刻看到、立刻改
+        if (hadLocal) {
+            setEditorText(fallback);
+            userEdited = false;
         }
         String name = path.substring(path.lastIndexOf('/') + 1);
         docName.setText(name);
         pathLabel.setText(path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : "/");
 
         if (token.isEmpty()) {
-            if (fallback == null || fallback.isEmpty()) toast("先去设置里填令牌");
+            if (!hadLocal) toast("先去设置里填令牌");
             return;
         }
 
-        setBusy(true, "同步中…");
+        // 有本地内容就不弹横幅、不盖住内容：同步状态只放在底部状态行
+        if (hadLocal) {
+            setSyncNote("同步中…");
+        } else {
+            setBusy(true, "同步中…");
+        }
+
         GitHubApi.readFile(Store.repo(this), Store.branch(this), path, token,
                 new GitHubApi.Cb<GitHubApi.Doc>() {
                     @Override
                     public void ok(GitHubApi.Doc doc) {
+                        setSyncNote("");
                         setBusy(false, null);
                         original = doc.text;
                         sha = doc.sha;
+                        if (syncLabel != null) syncLabel.setText("已同步");
                         Store.cacheFile(EditorActivity.this, path, doc.text);
-                        // 有本地草稿就不覆盖，避免丢掉离线时写的字
-                        if (!Store.hasDraft(EditorActivity.this, path)) {
-                            editor.setText(doc.text);
-                            editor.setSelection(0);
+                        if (userEdited) {
+                            // 用户已经在改，网络内容只进缓存，绝不把正在写的字冲掉
+                            Banner.show(EditorActivity.this, dark,
+                                    hasDraft ? "这个文件有未同步的本地修改" : "已保留你的修改", false);
+                        } else if (!hasDraft) {
+                            setEditorText(doc.text);
+                            userEdited = false;
                         } else {
                             Banner.show(EditorActivity.this, dark, "这个文件有未同步的本地修改", false);
                         }
@@ -390,12 +488,14 @@ public class EditorActivity extends BaseActivity {
 
                     @Override
                     public void err(String message) {
+                        setSyncNote("");
                         setBusy(false, null);
-                        if (fallback != null && !fallback.isEmpty()) {
+                        if (hadLocal) {
                             Banner.show(EditorActivity.this, dark, "离线：显示的是本地缓存", false);
                         } else {
                             toast(message);
                         }
+                        updateStatus();
                     }
                 });
     }
@@ -415,27 +515,55 @@ public class EditorActivity extends BaseActivity {
 
     @Override
     public void onBackPressed() {
+        if (closing) return;
+        if (busy) {
+            // 正在提交：等它回来再决定，别这时候把页面关了
+            toast("正在保存，稍等一下");
+            return;
+        }
         String now = editor.getText().toString();
-        boolean changed = original == null
-                ? !now.trim().isEmpty()
-                : !now.trim().equals(original.trim());
+        // 本地优先之后，打开时 original 可能还没从网络回来：这时只认「用户真的改过」
+        boolean changed = original != null
+                ? !now.trim().equals(original.trim())
+                : userEdited;
         if (changed && !busy && !offline && !Store.token(this).isEmpty()) {
-            // 直接返回也存一份，不弹确认
+            // 直接返回也存一份，不弹确认；存完自己收起
             exitAfterSave = true;
             doSave(false);
             return;
         }
         if (changed) {
-            // 离线或没令牌：至少把内容留在本地草稿
-            String target = (path != null) ? path : buildNewPath(ensureMeta(now));
-            if (target != null) {
-                Store.saveDraft(this, target, ensureMeta(now),
-                        original != null ? original : Store.cachedFile(this, target));
-                toast("没联网，先存在本地了");
-            }
+            // 离线 / 没令牌 / 正在忙：至少把内容留在本地草稿，再退出
+            saveLocalDraft(now);
+            toast("没联网，先存在本地了");
         }
-        super.onBackPressed();
-        overridePendingTransition(R.anim.back_in, R.anim.back_out);
+        closeWithCollapse();
+    }
+
+    /** 把正文落到本地草稿；没写标题的新笔记也给一个之后能推上去的临时路径 */
+    private String saveLocalDraft(String nowText) {
+        String target = (path != null) ? path : buildNewPath(ensureMeta(nowText));
+        if (target == null || target.trim().isEmpty()) {
+            target = Store.humanRoot(this) + "/未命名-"
+                    + new java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+                    .format(new java.util.Date()) + ".md";
+        }
+        if (nowText != null && !nowText.trim().isEmpty()) {
+            Store.saveDraft(this, target, ensureMeta(nowText),
+                    original != null ? original : Store.cachedFile(this, target));
+            if (syncLabel != null) syncLabel.setText("本地草稿");
+        }
+        return target;
+    }
+
+    /** 返回键触发的保存走不下去时：存本地草稿并退出，别把用户关在编辑器里 */
+    private boolean bailOutToDraft(String message) {
+        if (!exitAfterSave) return false;
+        exitAfterSave = false;
+        saveLocalDraft(editor.getText().toString());
+        toast(message);
+        closeWithCollapse();
+        return true;
     }
 
     private void doSave(boolean iterate) {
@@ -444,18 +572,26 @@ public class EditorActivity extends BaseActivity {
         final String repo = Store.repo(this);
         final String branch = Store.branch(this);
         if (token.isEmpty()) {
+            if (bailOutToDraft("没填令牌，先存本地了")) return;
             toast("先去设置里填令牌");
             return;
         }
 
         final String body = ensureMeta(editor.getText().toString());
         if (body.trim().isEmpty()) {
+            if (exitAfterSave) {
+                // 空内容没什么可存的，直接收起
+                exitAfterSave = false;
+                closeWithCollapse();
+                return;
+            }
             toast("内容是空的");
             return;
         }
 
         final String target = (path != null) ? path : buildNewPath(body);
         if (target == null) {
+            if (bailOutToDraft("没写标题，先存成本地草稿了")) return;
             toast("给这篇想法起个标题（第一行用 # 标题）");
             return;
         }
@@ -464,6 +600,10 @@ public class EditorActivity extends BaseActivity {
         if (offline) {
             Store.saveDraft(this, target, body, original != null ? original : Store.cachedFile(this, target));
             Banner.show(this, dark, "离线：已存到本地，联网后再保存", false);
+            if (exitAfterSave) {
+                exitAfterSave = false;
+                closeWithCollapse();
+            }
             return;
         }
 
@@ -474,9 +614,10 @@ public class EditorActivity extends BaseActivity {
 
         // 迭代：先处理归档，再写新内容
         setBusy(true, "归档旧版本…");
-        String dir = target.substring(0, target.lastIndexOf('/'));
+        int slash = target.lastIndexOf('/');
+        String dir = slash < 0 ? "" : target.substring(0, slash);
         String base = baseName(target);
-        final String archiveDir = ".versions/" + dir + "/" + base;
+        final String archiveDir = ".versions/" + (dir.isEmpty() ? "" : dir + "/") + base;
 
         GitHubApi.listDir(repo, branch, archiveDir, token, new GitHubApi.Cb<List<String>>() {
             @Override
@@ -498,6 +639,7 @@ public class EditorActivity extends BaseActivity {
                             @Override
                             public void err(String message) {
                                 setBusy(false, null);
+                                if (bailOutToDraft("归档失败，先存成本地草稿了")) return;
                                 toast("归档失败：" + message);
                             }
                         });
@@ -506,6 +648,7 @@ public class EditorActivity extends BaseActivity {
             @Override
             public void err(String message) {
                 setBusy(false, null);
+                if (bailOutToDraft("读不到归档目录，先存成本地草稿了")) return;
                 toast("读取归档目录失败：" + message);
             }
         });
@@ -523,16 +666,34 @@ public class EditorActivity extends BaseActivity {
                         original = body;
                         path = target;
                         Store.cacheFile(EditorActivity.this, target, body);
-                        Store.clearDraft(EditorActivity.this, target);
                         docName.setText(baseName(target));
                         pathLabel.setText(target.contains("/") ? target.substring(0, target.lastIndexOf('/')) : "/");
-                        toast(isNew ? "已创建 " + baseName(target) : "已保存 " + baseName(target));
                         setResult(RESULT_OK);
+                        if (syncLabel != null) syncLabel.setText("已同步");
+
+                        // 提交这段时间里用户还在打字：新内容既不能丢，也不能假装已经存进去了
+                        String nowText = ensureMeta(editor.getText().toString());
+                        if (!nowText.trim().equals(body.trim())) {
+                            Store.saveDraft(EditorActivity.this, target, nowText, body);
+                            exitAfterSave = false;
+                            if (syncLabel != null) syncLabel.setText("本地草稿");
+                            toast("保存期间有新修改，已暂存本地，请再保存一次");
+                            return;
+                        }
+                        Store.clearDraft(EditorActivity.this, target);
+                        if (exitAfterSave) {
+                            // 返回键触发的保存：存完直接收起，不用再按一次返回
+                            exitAfterSave = false;
+                            closeWithCollapse();
+                        } else {
+                            toast(isNew ? "已创建 " + baseName(target) : "已保存 " + baseName(target));
+                        }
                     }
 
                     @Override
                     public void err(String message) {
                         setBusy(false, null);
+                        if (bailOutToDraft(message + "，已存成本地草稿")) return;
                         // 提交失败也把内容留在本地，避免白写
                         Store.saveDraft(EditorActivity.this, target, body,
                                 original != null ? original : Store.cachedFile(EditorActivity.this, target));
@@ -598,3 +759,4 @@ public class EditorActivity extends BaseActivity {
         Banner.show(this, dark, s, false);
     }
 }
+

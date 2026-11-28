@@ -2,10 +2,10 @@
 
 [![release](https://img.shields.io/github/v/release/ruorain/inkwhale?color=2F6FED)](https://github.com/ruorain/inkwhale/releases)
 [![license](https://img.shields.io/github/license/ruorain/inkwhale)](LICENSE)
-[![apk](https://img.shields.io/badge/APK-177%20KB-2F6FED)](https://github.com/ruorain/inkwhale/releases/latest)
+[![apk](https://img.shields.io/badge/APK-233%20KB-2F6FED)](https://github.com/ruorain/inkwhale/releases/latest)
 [![android](https://img.shields.io/badge/Android-8.0%2B-3DDC84)](https://github.com/ruorain/inkwhale/releases/latest)
 
-把想法随手记进**你自己的 GitHub 仓库**的 Android 应用。
+把想法随手记进**你自己的 GitHub / Gitee 仓库**的 Android 应用。
 
 没有服务器、没有账号体系、没有云同步服务——你的笔记就是仓库里的一堆 `.md` 文件，永远属于你。
 
@@ -17,7 +17,7 @@
 - 存进别人的服务，导出时格式一团糟
 - 记了几百条，再也没打开过
 
-云笔记的做法是：**笔记以 Markdown 存在你的 GitHub 仓库里**。手机端负责「记」和「读」，电脑端和 CI 负责「整理」。
+云笔记的做法是：**笔记以 Markdown 存在你自己的仓库里**（GitHub 或 Gitee，令牌存本地，不走任何中间服务器）。手机端负责「记」和「读」，电脑端和 CI 负责「整理」。
 
 ---
 

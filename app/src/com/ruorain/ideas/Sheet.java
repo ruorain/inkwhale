@@ -23,6 +23,11 @@ public final class Sheet {
         void onPick(int index);
     }
 
+    /** 和被点的行一起回调：rect 是那一行的窗口坐标，用来做「从这一行展开」 */
+    public interface OnPickRect {
+        void onPick(int index, int[] rect);
+    }
+
     public interface OnInput {
         void onInput(String value);
     }
@@ -171,6 +176,17 @@ public final class Sheet {
     // ── 选项面板 ──────────────────────────────────────────
     public static void showOptions(final Activity a, boolean dark, String title, String subtitle,
                                    final String[] items, final OnPick pick) {
+        showOptionsRect(a, dark, title, subtitle, items, new OnPickRect() {
+            @Override
+            public void onPick(int index, int[] rect) {
+                pick.onPick(index);
+            }
+        });
+    }
+
+    /** 带「被点行矩形」的选项面板：新页面可以从那一行原地展开 */
+    public static void showOptionsRect(final Activity a, boolean dark, String title, String subtitle,
+                                       final String[] items, final OnPickRect pick) {
         final Dialog d = baseDialog(a, dark);
         LinearLayout panel = panel(a, dark);
 
@@ -203,8 +219,10 @@ public final class Sheet {
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    // 先量出这一行在屏幕上的位置，关掉面板后再用
+                    int[] rect = OpenAnim.rectInWindow(v);
                     d.dismiss();
-                    pick.onPick(idx);
+                    pick.onPick(idx, rect);
                 }
             });
             UI.press(row);

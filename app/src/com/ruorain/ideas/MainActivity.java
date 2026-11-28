@@ -62,7 +62,7 @@ public class MainActivity extends BaseActivity {
                 + " · raw\n\n" + text.trim() + "\n";
         Intent i = new Intent(this, EditorActivity.class);
         i.putExtra("prefill", prefill);
-        startActivityForResult(i, REQ_EDITOR);
+        OpenAnim.launch(this, i, null);
     }
 
     @Override
@@ -80,6 +80,7 @@ public class MainActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (recreating) return;
         if (body != null && !loading && lastFiles != null) render(lastFiles);
     }
 
@@ -87,17 +88,25 @@ public class MainActivity extends BaseActivity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_EDITOR && resultCode == RESULT_OK) {
-            load();
+            // 先让编辑器的收起动画走完，再刷新列表，别和动画抢同一帧
+            body.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (isFinishing() || isDestroyed()) return;
+                    load();
+                }
+            }, 280);
             // GitHub tree 有 CDN 缓存，刚写完立刻读可能还是旧列表
             body.postDelayed(new Runnable() {
                 @Override
                 public void run() {
+                    if (isFinishing() || isDestroyed()) return;
                     load();
                 }
-            }, 1600);
+            }, 1800);
         }
         if (requestCode == REQ_SETTINGS) {
-            Store.saveCache(this, "");
+            // 不再清空列表缓存：本地已经有内容，先显示本地，网络回来再静默替换
             load();
         }
     }
@@ -148,12 +157,13 @@ public class MainActivity extends BaseActivity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(UI.dp(this, 20), UI.dp(this, 18), UI.dp(this, 12), UI.dp(this, 8));
 
-        ImageView whale = new ImageView(this);
-        whale.setImageResource(R.drawable.whale);
-        whale.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(UI.dp(this, 34), UI.dp(this, 34));
-        wlp.rightMargin = UI.dp(this, 12);
-        bar.addView(whale, wlp);
+        // 首页左上角用墨鲸自己的标记，不再是 DeepSeek 的鲸鱼
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.inkwhale);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(UI.dp(this, 38), UI.dp(this, 38));
+        wlp.rightMargin = UI.dp(this, 10);
+        bar.addView(logo, wlp);
 
         LinearLayout titles = UI.row(this, false);
         TextView greet = UI.text(this, greeting(), 20f, textColor, Typeface.BOLD);
@@ -167,15 +177,15 @@ public class MainActivity extends BaseActivity {
         bar.addView(iconButton(R.drawable.ic_chat, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, ChatActivity.class));
-                overridePendingTransition(R.anim.enter, R.anim.exit);
+                OpenAnim.launch(MainActivity.this,
+                        new Intent(MainActivity.this, ChatActivity.class), v);
             }
         }));
         bar.addView(iconButton(R.drawable.ic_settings, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                startActivityForResult(new Intent(MainActivity.this, SettingsActivity.class), REQ_SETTINGS);
-                overridePendingTransition(R.anim.enter, R.anim.exit);
+                OpenAnim.launchForResult(MainActivity.this,
+                        new Intent(MainActivity.this, SettingsActivity.class), v, REQ_SETTINGS);
             }
         }));
         return bar;
@@ -236,27 +246,49 @@ public class MainActivity extends BaseActivity {
             scheduleDemoDigest();
             return;
         }
+
+        // 本地优先：先把缓存上屏，网络回来再静默替换，绝不清屏等网络
+        boolean hadCache = renderCached();
+
         String token = Store.token(this);
         if (token.isEmpty()) {
+            if (hadCache) {
+                Banner.show(this, dark, "还没配置令牌，显示的是本地缓存", false);
+                return;
+            }
             body.removeAllViews();
-            showMessage("还没有配置令牌", "去设置", new View.OnClickListener() {
+            showMessage(Store.isGitee(this) ? "还没有配置 Gitee 私人令牌" : "还没有配置令牌",
+                    "去设置", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    startActivityForResult(new Intent(MainActivity.this, SettingsActivity.class), REQ_SETTINGS);
-                    overridePendingTransition(R.anim.enter, R.anim.exit);
+                    OpenAnim.launchForResult(MainActivity.this,
+                            new Intent(MainActivity.this, SettingsActivity.class), v, REQ_SETTINGS);
                 }
             });
             return;
         }
 
-        boolean hadCache = renderCached();
+        // 仓库名没填（Gitee 首次切换过来就是空的）：直接引导去设置，别拿空仓库去请求
+        String repoCfg = Store.repo(this);
+        if (repoCfg == null || !repoCfg.contains("/")) {
+            if (!hadCache) {
+                body.removeAllViews();
+                showMessage("还没填仓库地址（账号/仓库名）", "去设置", new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        OpenAnim.launchForResult(MainActivity.this,
+                                new Intent(MainActivity.this, SettingsActivity.class), v, REQ_SETTINGS);
+                    }
+                });
+            }
+            return;
+        }
 
         loading = true;
         if (!hadCache) {
             body.removeAllViews();
             showMessage("正在读取仓库…", null, null);
         }
-
         GitHubApi.listMarkdown(Store.repo(this), Store.branch(this), token,
                 new GitHubApi.Cb<List<GitHubApi.Entry>>() {
                     @Override
@@ -264,7 +296,7 @@ public class MainActivity extends BaseActivity {
                         loading = false;
                         lastFiles = files;
                         // 空结果不覆盖缓存：一次异常响应不该把本地列表清空
-                        if (!files.isEmpty()) Store.saveCache(MainActivity.this, encode(files));
+                        RepoCache.saveList(MainActivity.this, files);
                         render(files);
                     }
 
@@ -314,10 +346,10 @@ public class MainActivity extends BaseActivity {
                                                 @Override
                                                 public void onClick(View v) {
                                                     Intent wi = new Intent(MainActivity.this, WebViewActivity.class);
-                                                    wi.putExtra("url", "https://github.com/" + repo
-                                                            + "/new/" + info.defaultBranch);
+                                                    String host = Repo.isGitee() ? "https://gitee.com/" : "https://github.com/";
+                                                    wi.putExtra("url", host + repo + "/new/" + info.defaultBranch);
                                                     wi.putExtra("title", "创建第一个文件");
-                                                    startActivity(wi);
+                                                    OpenAnim.launch(MainActivity.this, wi, v);
                                                 }
                                             });
                                 }
@@ -376,44 +408,13 @@ public class MainActivity extends BaseActivity {
         });
     }
 
+    /** 本地优先：有缓存就先上屏，网络回来再静默替换，绝不清屏等网络 */
     private boolean renderCached() {
-        String json = Store.loadCache(this);
-        if (json == null || json.isEmpty()) return false;
-        try {
-            List<GitHubApi.Entry> files = decode(json);
-            if (files.isEmpty()) return false;
-            lastFiles = files;
-            render(files);
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private String encode(List<GitHubApi.Entry> files) {
-        JSONArray arr = new JSONArray();
-        for (int i = 0; i < files.size(); i++) {
-            GitHubApi.Entry e = files.get(i);
-            try {
-                JSONObject o = new JSONObject();
-                o.put("p", e.path);
-                o.put("s", e.size);
-                arr.put(o);
-            } catch (Exception ignored) {
-                // 单条失败不影响整体
-            }
-        }
-        return arr.toString();
-    }
-
-    private List<GitHubApi.Entry> decode(String json) throws Exception {
-        List<GitHubApi.Entry> out = new ArrayList<GitHubApi.Entry>();
-        JSONArray arr = new JSONArray(json);
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject o = arr.getJSONObject(i);
-            out.add(new GitHubApi.Entry(o.optString("p", ""), o.optLong("s", 0)));
-        }
-        return out;
+        List<GitHubApi.Entry> files = RepoCache.cachedList(this);
+        if (files == null || files.isEmpty()) return false;
+        lastFiles = files;
+        render(files);
+        return true;
     }
 
     // ── 渲染 ──────────────────────────────────────────────
@@ -424,7 +425,7 @@ public class MainActivity extends BaseActivity {
             showMessage("仓库里还没有 markdown", "写第一篇", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    openEditor(null);
+                    openEditor(null, v, null);
                 }
             });
             return;
@@ -475,8 +476,7 @@ public class MainActivity extends BaseActivity {
                 Intent i = new Intent(MainActivity.this, PreviewActivity.class);
                 i.putExtra("content", Demo.content("Deepseek/回顾/2026-W43.md"));
                 i.putExtra("title", "每周回顾 2026-W43");
-                startActivity(i);
-                overridePendingTransition(R.anim.enter, R.anim.exit);
+                OpenAnim.launch(MainActivity.this, i, null);
             }
         }, 5000);
     }
@@ -517,7 +517,7 @@ public class MainActivity extends BaseActivity {
     }
 
     private View helpCard() {
-        LinearLayout card = UI.row(this, true);
+        final LinearLayout card = UI.row(this, true);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setBackground(UI.roundRect(this, Colors.surface(dark), 12, Colors.line(dark), 0.8f));
         card.setPadding(UI.dp(this, 14), UI.dp(this, 14), UI.dp(this, 14), UI.dp(this, 14));
@@ -526,18 +526,14 @@ public class MainActivity extends BaseActivity {
         icLp.rightMargin = UI.dp(this, 10);
         card.addView(UI.icon(this, R.drawable.ic_file_text, 18, Colors.text3(dark)), icLp);
 
-        card.addView(UI.text(this, "使用说明 · 怎么用、常见问题", 13.5f, Colors.text2(dark)),
-                UI.lp(MATCH, WRAP, 1f));
+        final TextView helpLabel = UI.text(this, "使用说明 · 怎么用、常见问题", 13.5f, Colors.text2(dark));
+        card.addView(helpLabel, UI.lp(MATCH, WRAP, 1f));
         card.addView(UI.icon(this, R.drawable.ic_chevron_right, 16, Colors.text3(dark)));
 
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                Intent i = new Intent(MainActivity.this, PreviewActivity.class);
-                i.putExtra("content", Help.TEXT);
-                i.putExtra("title", "使用说明");
-                startActivity(i);
-                overridePendingTransition(R.anim.enter, R.anim.exit);
+                openPreview(Help.TEXT, "使用说明", card, helpLabel);
             }
         });
         UI.press(card);
@@ -636,7 +632,7 @@ public class MainActivity extends BaseActivity {
     }
 
     private View digestCard(final GitHubApi.Entry digest, final List<GitHubApi.Entry> all) {
-        LinearLayout card = UI.row(this, false);
+        final LinearLayout card = UI.row(this, false);
         card.setBackground(UI.roundRect(this, Colors.accentSoft(this, dark), 14,
                 Colors.accent(this), 1.2f));
         card.setPadding(UI.dp(this, 16), UI.dp(this, 16), UI.dp(this, 16), UI.dp(this, 14));
@@ -647,7 +643,8 @@ public class MainActivity extends BaseActivity {
 
         LinearLayout titles = UI.row(this, false);
         TextView t = UI.text(this, "本周回顾", 15.5f, Colors.accent(this), Typeface.BOLD);
-        TextView s = UI.text(this, digestBase(digest.path), 11.5f, Colors.text3(dark));
+        final TextView digestTitle = UI.text(this, digestBase(digest.path), 11.5f, Colors.text3(dark));
+        TextView s = digestTitle;
         LinearLayout.LayoutParams slp = UI.lp(WRAP, WRAP);
         slp.topMargin = UI.dp(this, 3);
         titles.addView(t);
@@ -665,7 +662,7 @@ public class MainActivity extends BaseActivity {
         btn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openDigest(digest.path);
+                openDigest(digest.path, card, digestTitle);
             }
         });
 
@@ -711,7 +708,14 @@ public class MainActivity extends BaseActivity {
         return name.toLowerCase().endsWith(".md") ? name.substring(0, name.length() - 3) : name;
     }
 
-    private void openDigest(final String path) {
+    private void openDigest(final String path, final View from, final TextView titleView) {
+        // 本地优先：缓存里有正文就直接开，网络只负责更新缓存，不挡界面
+        String cached = RepoCache.cachedBody(this, path);
+        if (!cached.isEmpty()) {
+            RepoCache.warmBody(this, path);
+            openPreview(cached, digestBase(path), from, titleView);
+            return;
+        }
         String token = Store.token(this);
         Banner.show(this, dark, "正在读取周报…", true);
         GitHubApi.readFile(Store.repo(this), Store.branch(this), path, token,
@@ -719,11 +723,8 @@ public class MainActivity extends BaseActivity {
                     @Override
                     public void ok(GitHubApi.Doc doc) {
                         Banner.hide(MainActivity.this);
-                        Intent i = new Intent(MainActivity.this, PreviewActivity.class);
-                        i.putExtra("content", doc.text);
-                        i.putExtra("title", digestBase(path));
-                        startActivity(i);
-                        overridePendingTransition(R.anim.enter, R.anim.exit);
+                        Store.cacheFile(MainActivity.this, path, doc.text);
+                        openPreview(doc.text, digestBase(path), from, titleView);
                     }
 
                     @Override
@@ -732,6 +733,24 @@ public class MainActivity extends BaseActivity {
                         Banner.show(MainActivity.this, dark, message, false);
                     }
                 });
+    }
+
+    /**
+     * 打开 Markdown 预览页。
+     * from / titleView 不为空时把那一行的窗口坐标带过去，和编辑器一样做容器变换。
+     */
+    private void openPreview(String content, String title, View from, TextView titleView) {
+        Intent i = new Intent(this, PreviewActivity.class);
+        i.putExtra("content", content);
+        i.putExtra("title", title);
+        if (from != null && titleView != null && from.getWidth() > 0) {
+            i.putExtra("animRect", rectInWindow(from));
+            i.putExtra("titleRect", rectInWindow(titleView));
+            i.putExtra("titleText", titleView.getText().toString());
+        }
+        startActivity(i);
+        // 展开动画页面自己画，别让系统再叠一层侧滑
+        overridePendingTransition(0, 0);
     }
 
     private View emptyCard() {
@@ -782,7 +801,8 @@ public class MainActivity extends BaseActivity {
         String dir = e.path.contains("/") ? e.path.substring(0, e.path.lastIndexOf('/')) : "";
 
         LinearLayout mid = UI.row(this, false);
-        mid.addView(UI.text(this, name, 15f, textColor));
+        final TextView titleTv = UI.text(this, name, 15f, textColor);
+        mid.addView(titleTv);
         TextView meta = UI.text(this, dir + " · " + sizeLabel(e.size), 12f, Colors.text3(dark));
         meta.setPadding(0, UI.dp(this, 3), 0, 0);
         mid.addView(meta);
@@ -809,13 +829,10 @@ public class MainActivity extends BaseActivity {
             @Override
             public void onClick(View v) {
                 if (Store.isDemo(MainActivity.this)) {
-                    Intent pi = new Intent(MainActivity.this, PreviewActivity.class);
-                    pi.putExtra("content", Demo.content(e.path));
-                    pi.putExtra("title", e.path.substring(e.path.lastIndexOf('/') + 1));
-                    startActivity(pi);
-                    overridePendingTransition(R.anim.enter, R.anim.exit);
+                    openPreview(Demo.content(e.path),
+                            e.path.substring(e.path.lastIndexOf('/') + 1), row, titleTv);
                 } else {
-                    openEditor(e.path);
+                    openEditor(e.path, row, titleTv);
                 }
             }
         });
@@ -863,15 +880,16 @@ public class MainActivity extends BaseActivity {
 
     // ── 文件操作 ──────────────────────────────────────────
     private void showMore() {
-        Sheet.showOptions(this, dark, "更多", null,
+        Sheet.showOptionsRect(this, dark, "更多", null,
                 new String[]{"新建文件夹", "新建想法", "生成回顾", "查看周报", "刷新列表"},
-                new Sheet.OnPick() {
+                new Sheet.OnPickRect() {
                     @Override
-                    public void onPick(int index) {
+                    public void onPick(int index, int[] rect) {
                         if (index == 0) newFolderDialog();
-                        else if (index == 1) openEditor(null);
+                        else if (index == 1) openEditor(null, rect);
                         else if (index == 2) generateSummary();
-                        else if (index == 3) startActivity(new Intent(MainActivity.this, DigestActivity.class));
+                        else if (index == 3) OpenAnim.launchFromRect(MainActivity.this,
+                                new Intent(MainActivity.this, DigestActivity.class), rect);
                         else load();
                     }
                 });
@@ -1042,12 +1060,12 @@ public class MainActivity extends BaseActivity {
     private void showFileActions(final GitHubApi.Entry e) {
         String base = baseName(e.path);
         if (base.toLowerCase().endsWith(".md")) base = base.substring(0, base.length() - 3);
-        Sheet.showOptions(this, dark, base, e.path,
+        Sheet.showOptionsRect(this, dark, base, e.path,
                 new String[]{"和 AI 聊聊这篇", "重命名", "移动到…", "删除"},
-                new Sheet.OnPick() {
+                new Sheet.OnPickRect() {
                     @Override
-                    public void onPick(int index) {
-                        if (index == 0) chatAbout(e);
+                    public void onPick(int index, int[] rect) {
+                        if (index == 0) chatAbout(e, rect);
                         else if (index == 1) renameDialog(e);
                         else if (index == 2) moveDialog(e);
                         else deleteConfirm(e);
@@ -1055,11 +1073,10 @@ public class MainActivity extends BaseActivity {
                 });
     }
 
-    private void chatAbout(GitHubApi.Entry e) {
+    private void chatAbout(GitHubApi.Entry e, int[] rect) {
         Intent i = new Intent(this, ChatActivity.class);
         i.putExtra("contextPath", e.path);
-        startActivity(i);
-        overridePendingTransition(R.anim.enter, R.anim.exit);
+        OpenAnim.launchFromRect(this, i, rect);
     }
 
     private void moveDialog(final GitHubApi.Entry e) {
@@ -1242,11 +1259,59 @@ public class MainActivity extends BaseActivity {
 
     // ── 杂项 ──────────────────────────────────────────────
     private void openEditor(String path) {
+        openEditor(path, null, null);
+    }
+
+    /**
+     * 打开一篇想法。
+     * from / titleView 不为空时，把这一行的窗口坐标一起带过去，
+     * 编辑器据此做「从这一行原地纵向撑开」的容器变换，而不是侧滑进场。
+     */
+    private void openEditor(String path, View from, TextView titleView) {
         if (path != null) Store.touchRecent(this, path);
         Intent i = new Intent(this, EditorActivity.class);
         if (path != null) i.putExtra("path", path);
+        if (from != null && from.getWidth() > 0) {
+            i.putExtra("animRect", rectInWindow(from));
+            if (titleView != null) {
+                i.putExtra("titleRect", rectInWindow(titleView));
+                i.putExtra("titleText", titleView.getText().toString());
+            }
+        }
         startActivityForResult(i, REQ_EDITOR);
-        overridePendingTransition(R.anim.enter, R.anim.exit);
+        // 进场动画编辑器自己画，别让系统再叠一层侧滑
+        overridePendingTransition(0, 0);
+    }
+
+    /** 从底部面板里某一行的矩形打开编辑页 */
+    private void openEditor(String path, int[] rect) {
+        if (path != null) Store.touchRecent(this, path);
+        Intent i = new Intent(this, EditorActivity.class);
+        if (path != null) i.putExtra("path", path);
+        if (rect != null) i.putExtra("animRect", rect);
+        startActivityForResult(i, REQ_EDITOR);
+        overridePendingTransition(0, 0);
+    }
+
+    /**
+     * 视图相对窗口的矩形（left, top, w, h）。
+     * 用逐级布局坐标累加，不受按压反馈那种 scale 动画影响——
+     * 行被按下时会缩到 0.96，getLocationInWindow 拿到的是缩放后的坐标，会偏。
+     */
+    private int[] rectInWindow(View v) {
+        int x = 0;
+        int y = 0;
+        View cur = v;
+        while (true) {
+            x += cur.getLeft();
+            y += cur.getTop();
+            android.view.ViewParent p = cur.getParent();
+            if (!(p instanceof View)) break;
+            cur = (View) p;
+        }
+        int[] rootLoc = new int[2];
+        cur.getLocationInWindow(rootLoc);
+        return new int[]{x + rootLoc[0], y + rootLoc[1], v.getWidth(), v.getHeight()};
     }
 
     private void toast(String s) {
@@ -1293,29 +1358,69 @@ public class MainActivity extends BaseActivity {
     }
 
     private View buildFab() {
-        FrameLayout fab = new FrameLayout(this);
+        // 圆形 + 下面一行文字说明：按钮自己是动画起点，文字告诉用户它是干什么的
+        LinearLayout wrap = UI.row(this, false);
+        wrap.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        final FrameLayout fab = new FrameLayout(this);
         fab.setBackground(UI.circle(this, Colors.accent(this)));
         fab.setElevation(UI.dp(this, 6));
-        ImageView ic = UI.icon(this, R.drawable.ic_plus, 24, 0xFFFFFFFF);
-        fab.addView(ic, new FrameLayout.LayoutParams(UI.dp(this, 24), UI.dp(this, 24), Gravity.CENTER));
+        final ImageView plus = UI.icon(this, R.drawable.ic_plus, 24, 0xFFFFFFFF);
+        fab.addView(plus, new FrameLayout.LayoutParams(UI.dp(this, 24), UI.dp(this, 24), Gravity.CENTER));
 
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(UI.dp(this, 56), UI.dp(this, 56));
+        TextView label = UI.text(this, "写一篇想法", 10.5f, Colors.text2(dark));
+
+        wrap.addView(fab, UI.lp(UI.dp(this, 56), UI.dp(this, 56)));
+        LinearLayout.LayoutParams llp = UI.lp(WRAP, WRAP);
+        llp.topMargin = UI.dp(this, 7);
+        llp.gravity = Gravity.CENTER_HORIZONTAL;
+        wrap.addView(label, llp);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(WRAP, WRAP);
         lp.gravity = Gravity.BOTTOM | Gravity.END;
-        lp.rightMargin = UI.dp(this, 20);
-        lp.bottomMargin = UI.dp(this, 26);
-        fab.setLayoutParams(lp);
+        lp.rightMargin = UI.dp(this, 18);
+        lp.bottomMargin = UI.dp(this, 16);
+        wrap.setLayoutParams(lp);
 
-        fab.setOnClickListener(new View.OnClickListener() {
+        // 出现动画：淡入 + 轻轻上浮 + 一点回弹，别太夸张
+        wrap.setAlpha(0f);
+        wrap.setTranslationY(UI.dp(this, 12));
+        wrap.setScaleX(0.94f);
+        wrap.setScaleY(0.94f);
+        wrap.post(new Runnable() {
+            @Override
+            public void run() {
+                wrap.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                        .setDuration(260)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.4f))
+                        .start();
+            }
+        });
+
+        // 点击要挂在「圆形」和「整块容器」上各一份：
+        // UI.press(fab) 会把 fab 设成 clickable，触摸会被它吃掉，不会再传给外层容器
+        View.OnClickListener open = new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (Store.isDemo(MainActivity.this)) {
                     Banner.show(MainActivity.this, dark, "演示模式不能新建。配置自己的仓库后就能写了", false);
                     return;
                 }
-                openEditor(null);
+                // 点一下：加号转 90° 再走，回来自己复位
+                plus.animate().rotation(90f).setDuration(180).start();
+                wrap.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        plus.animate().rotation(0f).setDuration(120).start();
+                    }
+                }, 420);
+                openEditor(null, fab, null);
             }
-        });
+        };
+        fab.setOnClickListener(open);
+        wrap.setOnClickListener(open);
         UI.press(fab);
-        return fab;
+        UI.press(wrap);
+        return wrap;
     }
 }

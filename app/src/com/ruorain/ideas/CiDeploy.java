@@ -21,6 +21,11 @@ public final class CiDeploy {
     }
 
     public static void deploy(final Context c, final Cb cb) {
+        // Gitee 没有 GitHub Actions，自动周报只能在 GitHub 仓库上部署
+        if (Repo.isGitee()) {
+            cb.err("Gitee 暂不支持自动周报部署");
+            return;
+        }
         final String repo = Store.repo(c);
         final String branch = Store.branch(c);
         final String token = Store.token(c);

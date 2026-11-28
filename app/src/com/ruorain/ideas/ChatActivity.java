@@ -28,7 +28,7 @@ import java.util.List;
  *   - 每条回答可以「存为想法」
  *   - 聊够 3 轮可以「整理成一篇想法」
  */
-public class ChatActivity extends BaseActivity {
+public class ChatActivity extends CardActivity {
 
     private static final int MATCH = LinearLayout.LayoutParams.MATCH_PARENT;
     private static final int WRAP = LinearLayout.LayoutParams.WRAP_CONTENT;
@@ -89,12 +89,26 @@ public class ChatActivity extends BaseActivity {
             Store.prefs(this).edit().putString("chatSession", sessionId).apply();
         }
 
-        setContentView(build());
+        LinearLayout root = (LinearLayout) build();
+        setContentView(root);
+        // 和点开一篇想法同一套切换动画
+        attachCardAnimation(root, topicLabel);
+        startCardAnimation();
         watchKeyboard();
         refreshModelLabel();
         loadKnownFiles();
         if (contextPath != null) loadContext(contextPath);
         if (!restoreChat()) showWelcome();
+    }
+
+    @Override
+    public void onBackPressed() {
+        // 抽屉开着就先收抽屉，别直接退到主页
+        if (drawerHost != null) {
+            closeDrawer();
+            return;
+        }
+        closeCard();
     }
 
     private static String today() {
@@ -184,14 +198,22 @@ public class ChatActivity extends BaseActivity {
                 });
     }
 
+    private boolean scrollPending;
+    private final Runnable scrollTick = new Runnable() {
+        @Override
+        public void run() {
+            scrollPending = false;
+            if (isFinishing() || scroll == null || messages == null) return;
+            // 直接滚到底，不用 fullScroll —— 它会挪焦点，流式时会来回跳
+            int bottom = messages.getHeight() - scroll.getHeight();
+            if (bottom > 0 && scroll.getScrollY() != bottom) scroll.scrollTo(0, bottom);
+        }
+    };
+
     private void scrollToBottom() {
-        if (scroll == null) return;
-        scroll.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (!isFinishing()) scroll.fullScroll(View.FOCUS_DOWN);
-            }
-        }, 60);
+        if (scroll == null || scrollPending) return;
+        scrollPending = true;
+        scroll.postDelayed(scrollTick, 16);
     }
 
     @Override
@@ -232,6 +254,8 @@ public class ChatActivity extends BaseActivity {
         summarizeBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                // 记下按钮位置：AI 处理完打开编辑页时从这儿展开
+                summarizeRect = OpenAnim.rectInWindow(summarizeBtn);
                 summarizeToNote();
             }
         });
@@ -253,8 +277,7 @@ public class ChatActivity extends BaseActivity {
         bar.addView(iconButton(R.drawable.ic_arrow_left, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                finish();
-                overridePendingTransition(R.anim.back_in, R.anim.back_out);
+                closeCard();
             }
         }));
 
@@ -339,7 +362,8 @@ public class ChatActivity extends BaseActivity {
         bar.addView(iconButton(R.drawable.ic_settings, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                startActivity(new Intent(ChatActivity.this, SettingsActivity.class));
+                OpenAnim.launch(ChatActivity.this,
+                        new Intent(ChatActivity.this, SettingsActivity.class), v);
             }
         }));
         return bar;
@@ -546,6 +570,11 @@ public class ChatActivity extends BaseActivity {
 
     private void addBubble(final String text, final boolean user, final List<Quote> quotes,
                            String reasoning, long elapsedMs, final boolean animate) {
+        addBubble(text, user, quotes, reasoning, elapsedMs, animate, null);
+    }
+
+    private void addBubble(final String text, final boolean user, final List<Quote> quotes,
+                           String reasoning, long elapsedMs, final boolean animate, View replace) {
         LinearLayout row = UI.row(this, false);
         row.setGravity(user ? Gravity.END : Gravity.START);
 
@@ -625,7 +654,7 @@ public class ChatActivity extends BaseActivity {
                             Intent i = new Intent(ChatActivity.this, PreviewActivity.class);
                             i.putExtra("content", Store.cachedFile(ChatActivity.this, it.path));
                             i.putExtra("title", it.title);
-                            startActivity(i);
+                            OpenAnim.launch(ChatActivity.this, i, v);
                         }
                     });
                     quoteBox.addView(link);
@@ -640,13 +669,15 @@ public class ChatActivity extends BaseActivity {
         LinearLayout.LayoutParams rlp = UI.lp(MATCH, WRAP);
         rlp.topMargin = UI.dp(this, 10);
         row.setLayoutParams(rlp);
-        messages.addView(row);
-        scroll.post(new Runnable() {
-            @Override
-            public void run() {
-                scroll.fullScroll(View.FOCUS_DOWN);
-            }
-        });
+        if (replace != null && replace.getParent() == messages) {
+            // 流式气泡原位换成最终气泡，同一帧完成，不闪
+            int idx = messages.indexOfChild(replace);
+            messages.removeViewAt(idx);
+            messages.addView(row, idx);
+        } else {
+            messages.addView(row);
+        }
+        scrollToBottom();
         updateSummarizeVisibility();
     }
 
@@ -658,6 +689,7 @@ public class ChatActivity extends BaseActivity {
     }
 
     // ── 思考占位 ──────────────────────────────────────────
+    private int[] summarizeRect;
     private LinearLayout thinkingRow;
     private LinearLayout streamRow;
     private TextView streamBubble;
@@ -668,7 +700,8 @@ public class ChatActivity extends BaseActivity {
         streamRow.setGravity(Gravity.START);
         streamBubble = UI.text(this, "", 14f, Colors.text(dark));
         streamBubble.setLineSpacing(UI.dp(this, 3), 1f);
-        streamBubble.setTextIsSelectable(true);
+        // 流式期间不可选：可选的 TextView 每次 setText 都会重建选区/光标并触发滚动定位，是闪烁主因
+        streamBubble.setTextIsSelectable(false);
         streamBubble.setPadding(UI.dp(this, 14), UI.dp(this, 10), UI.dp(this, 14), UI.dp(this, 10));
         streamBubble.setBackground(UI.roundRect(this, Colors.surface(dark), 14,
                 Colors.line(dark), 0.8f));
@@ -682,11 +715,39 @@ public class ChatActivity extends BaseActivity {
     }
 
     private void dropStreamBubble() {
+        if (streamBubble != null) streamBubble.removeCallbacks(streamFlush);
+        streamDirty = false;
         if (streamRow != null) {
             messages.removeView(streamRow);
             streamRow = null;
         }
         streamBubble = null;
+    }
+
+    /** 把累计文字刷到流式气泡上，每帧最多一次，避免每个 token 都重排一次 */
+    private final StringBuilder streamAcc = new StringBuilder();
+    private boolean streamDirty;
+    private final Runnable streamFlush = new Runnable() {
+        @Override
+        public void run() {
+            streamDirty = false;
+            if (streamBubble == null || isFinishing()) return;
+            String s = streamAcc.toString();
+            CharSequence shown = s;
+            try {
+                shown = Markdown.toSpanned(s);
+            } catch (Throwable ignored) {
+                // 半截 markdown 渲染失败就先显示纯文本
+            }
+            streamBubble.setText(shown);
+            scrollToBottom();
+        }
+    };
+
+    private void scheduleStreamFlush() {
+        if (streamDirty || streamBubble == null) return;
+        streamDirty = true;
+        streamBubble.postDelayed(streamFlush, 50);
     }
     private TextView thinkingDots;
     private int dotPhase;
@@ -762,7 +823,8 @@ public class ChatActivity extends BaseActivity {
         sending = true;
         showThinking(model);
 
-        final StringBuilder acc = new StringBuilder();
+        final StringBuilder acc = streamAcc;
+        acc.setLength(0);
         AiClient.streamChat(this, model, effort, buildMessages(quotes), new AiClient.StreamCb() {
             @Override
             public void onDelta(String delta) {
@@ -773,8 +835,7 @@ public class ChatActivity extends BaseActivity {
                         prepareStreamBubble();
                     }
                     acc.append(delta);
-                    streamBubble.setText(acc.toString());
-                    scrollToBottom();
+                    scheduleStreamFlush();
                 } catch (Throwable ignored) {
                     // 单帧失败不该终止整个回答
                 }
@@ -784,13 +845,19 @@ public class ChatActivity extends BaseActivity {
             public void onDone(String out, String reasoning, long ms) {
                 sending = false;
                 hideThinking();
-                dropStreamBubble();
                 if (out == null || out.trim().isEmpty()) {
+                    dropStreamBubble();
                     addBubble("这次没有返回内容，再试一次？", false, null, null, 0);
                     return;
                 }
                 history.add(new Msg("assistant", out, null));
-                addBubble(out, false, lastQuotes, reasoning, ms);
+                // 原位替换流式气泡，不先删再加，避免整块闪一下
+                View old = streamRow;
+                if (streamBubble != null) streamBubble.removeCallbacks(streamFlush);
+                streamDirty = false;
+                streamRow = null;
+                streamBubble = null;
+                addBubble(out, false, lastQuotes, reasoning, ms, false, old);
                 trim();
                 autoNameIfNeeded();
                 persistChat();
@@ -1267,8 +1334,7 @@ public class ChatActivity extends BaseActivity {
                 Banner.hide(ChatActivity.this);
                 Intent i = new Intent(ChatActivity.this, EditorActivity.class);
                 i.putExtra("prefill", out);
-                startActivity(i);
-                overridePendingTransition(R.anim.enter, R.anim.exit);
+                OpenAnim.launchFromRect(ChatActivity.this, i, summarizeRect);
             }
 
             @Override
